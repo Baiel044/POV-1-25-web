@@ -4,12 +4,22 @@
 (() => {
 const M = window.M;
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
-const build = (c) => `<!DOCTYPE html><html lang="ky"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<script>window.__errors=[];addEventListener('error',e=>__errors.push(e.message));<\/script>
-<style>${c.css}</style></head><body>
-${c.html}
-<script>${c.js.replace(/<\/script/gi, '<\\/script')}
-<\/script></body></html>`;
+const HEAD = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<script>window.__errors=[];addEventListener('error',e=>__errors.push(e.message));<\/script>`;
+/* Студент толук документ жазса (<html>…), ошол бойдон колдонулат; болбосо body'ге салынат. */
+const build = (c) => {
+  const css = `<style>${c.css || ''}</style>`;
+  const js = c.js && c.js.trim() ? `<script>${c.js.replace(/<\/script/gi, '<\\/script')}\n<\/script>` : '';
+  const h = c.html || '';
+  if (/<html[\s>]/i.test(h.replace(/<!--[\s\S]*?-->/g, ''))) {
+    const HD = /<head(\s[^>]*)?>/i;
+    let d = HD.test(h) ? h.replace(HD, m => m + HEAD) : h.replace(/<html[^>]*>/i, m => m + '<head>' + HEAD + '</head>');
+    d = /<\/head>/i.test(d) ? d.replace(/<\/head>/i, css + '</head>') : d + css;
+    const bi = d.search(/<\/body>(?![\s\S]*<\/body>)/i);
+    return bi >= 0 ? d.slice(0, bi) + js + d.slice(bi) : d + js;
+  }
+  return `<!DOCTYPE html><html lang="${(window.I18N && window.I18N.L) || 'ky'}"><head>${HEAD}${css}</head><body>\n${h}\n${js}</body></html>`;
+};
 
 function frame(src, visible) {
   return new Promise(res => {
@@ -23,8 +33,8 @@ function frame(src, visible) {
 }
 const tick = (ms = 30) => new Promise(r => setTimeout(r, ms));
 
-async function helper(src) {
-  const t = {};
+async function helper(src, code) {
+  const t = {code};
   t.f = await frame(src); await tick();
   const bind = () => { t.win = t.f.contentWindow; t.doc = t.f.contentDocument; };
   bind();
@@ -40,6 +50,10 @@ async function helper(src) {
     visible: el => { const cs = t.win.getComputedStyle(el); return cs.display !== 'none' && cs.visibility !== 'hidden' && !el.hidden && el.getClientRects().length > 0; },
     async reload() { t.f.remove(); t.f = await frame(src); await tick(); bind(); },
     errors: () => t.win.__errors || [],
+    css: el => t.win.getComputedStyle(typeof el === 'string' ? t.need(el) : el),
+    px: v => parseFloat(v) || 0,
+    rules() { const out = []; const walk = l => { for (const r of l) { out.push(r); if (r.cssRules) walk(r.cssRules); } }; for (const sh of t.doc.styleSheets) { try { walk(sh.cssRules); } catch (e) {} } return out; },
+    async width(w) { t.f.style.width = w + 'px'; await tick(80); },
     done() { t.f.remove(); }
   });
   return t;
@@ -47,13 +61,15 @@ async function helper(src) {
 
 window.RUNNER = {
   mount(el, L, ctx) {
-    const files = [['html', 'index.html'], ['css', 'style.css'], ['js', 'script.js']];
+    const NAMES = {html: 'index.html', css: 'style.css', js: 'script.js'};
+    const files = (L.ws.files || ['html', 'css', 'js']).map(k => [k, NAMES[k]]);
     el.innerHTML = `<div class="panel ed"><div class="ph"><div class="tabs" role="group" aria-label="${M('Файлдар', 'Файлы')}">${files.map(([k, n], i) => `<button type="button" data-f="${k}" aria-pressed="${i === 0}">${n}</button>`).join('')}</div>
         <div class="row"><button type="button" class="sm pri" data-a="run">▶ ${M('Көрүү', 'Просмотр')}</button><button type="button" class="sm" data-a="reset">${M('Баштапкы код', 'Исходный код')}</button></div></div>
       <textarea spellcheck="false" aria-label="Код" autocapitalize="off" autocomplete="off" style="min-height:340px"></textarea></div>
       <div class="panel pv" style="margin-top:12px"><div class="ph"><span>${M('Алдын ала көрүү', 'Предпросмотр')}</span><span class="st" data-r="err"></span></div><iframe title="${M('Алдын ала көрүү', 'Предпросмотр')}"></iframe></div>`;
     const ta = el.querySelector('textarea'), pv = el.querySelector('iframe'), errEl = el.querySelector('[data-r=err]');
-    const code = {html: ctx.get('html', L.ws.starter.html), css: ctx.get('css', L.ws.starter.css), js: ctx.get('js', L.ws.starter.js)};
+    const st0 = k => L.ws.starter[k] || '';
+    const code = {html: ctx.get('html', st0('html')), css: ctx.get('css', st0('css')), js: ctx.get('js', st0('js'))};
     let cur = 'html'; ta.value = code.html;
     const keep = () => { code[cur] = ta.value; ctx.set(cur, ta.value); };
     let tm, pt;
@@ -73,8 +89,8 @@ window.RUNNER = {
     }
     el.querySelector('[data-a=run]').onclick = run;
     el.querySelector('[data-a=reset]').onclick = () => {
-      if (!confirm(M('Үч файлдын тең коду өчүп, баштапкы шаблон коюлат. Улантасызбы?', 'Код всех трёх файлов удалится и вернётся исходный шаблон. Продолжить?'))) return;
-      for (const k of ['html', 'css', 'js']) { code[k] = L.ws.starter[k]; ctx.set(k, code[k]); }
+      if (!confirm(M('Бардык файлдардын коду өчүп, баштапкы шаблон коюлат. Улантасызбы?', 'Код всех файлов удалится и вернётся исходный шаблон. Продолжить?'))) return;
+      for (const k of ['html', 'css', 'js']) { code[k] = st0(k); ctx.set(k, code[k]); }
       ta.value = code[cur]; run();
     };
     run();
@@ -88,7 +104,7 @@ window.RUNNER = {
             keys.forEach(k => localStorage.removeItem(k));
             let t = null;
             try {
-              t = await helper(src);
+              t = await helper(src, {...code});
               const r = await task.check(t);
               res[task.id] = r === true ? {ok: true, msg: task.okMsg || M('Туура иштейт', 'Работает верно')} : {ok: false, msg: String(r || M('Туура эмес', 'Неверно'))};
             } catch (e) {
